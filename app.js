@@ -1,0 +1,89 @@
+"use strict";
+const $=x=>document.getElementById(x);
+const date=(y,m,d=1)=>new Date(y,m,d,12);
+const key=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+const parse=k=>{const [y,m,d]=k.split('-').map(Number);return date(y,m-1,d)};
+const today=()=>key(new Date());
+const months=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+const starts=[10,1,4,7];
+const statuses={none:{label:'Sin registro',icon:'○',cls:''},onsite:{label:'On site',icon:'🏢',cls:'onsite'},home:{label:'Home office',icon:'🏠',cls:'home'},holiday:{label:'Feriado',icon:'🎉',cls:'excluded'},off:{label:'Día libre',icon:'☕',cls:'excluded'},pto:{label:'PTO',icon:'🌴',cls:'excluded'},personal:{label:'Personal day',icon:'👤',cls:'excluded'},sick:{label:'Sick day',icon:'✚',cls:'excluded'},nonwork:{label:'No laborable',icon:'–',cls:'excluded'}};
+const excluded=s=>s&&statuses[s]?.cls==='excluded';
+const empty=()=>({days:{},weekends:{},ranges:[]});
+const validDate=k=>typeof k==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(k)&&key(parse(k))===k;
+function normalize(obj){if(!obj||typeof obj!=='object'||!obj.days||!obj.weekends||Array.isArray(obj.days)||Array.isArray(obj.weekends))throw new Error('Formato incorrecto');let out=empty();for(const [k,v] of Object.entries(obj.days)){if(!/^\d{4}-\d{2}-\d{2}$/.test(k)||key(parse(k))!==k||!v||typeof v.status!=='string'||!Object.hasOwn(statuses,v.status)||!['actual','planned'].includes(v.mode)||!['auto','yes','no'].includes(v.count))throw new Error('Registro inválido');out.days[k]={status:v.status,mode:v.mode,count:v.count};}for(const [k,v] of Object.entries(obj.weekends)){if(typeof v!=='boolean')throw new Error('Regla inválida');out.weekends[k]=v}if(obj.ranges!==undefined){if(!Array.isArray(obj.ranges))throw new Error('Rangos inválidos');for(const r of obj.ranges){if(!r||!validDate(r.start)||!validDate(r.end)||r.start>r.end||!excluded(r.status)||typeof r.status!=='string'||typeof r.id!=='string'||out.ranges.some(x=>x.id===r.id))throw new Error('Rango inválido');out.ranges.push({id:r.id,start:r.start,end:r.end,status:r.status})}}return out}
+let data=empty();
+function quarterFor(d){const m=d.getMonth();return {q:m>=10||m===0?0:m<=3?1:m<=6?2:3,y:d.getFullYear()-(m===0?1:0)}}
+let {q,y}=quarterFor(new Date()),monthIndex=0;
+function start(){return date(y,starts[q])}function end(){return date(y,starts[q]+3,0)}function qKey(){return key(start())}
+monthIndex=Math.max(0,Math.min(2,(new Date().getMonth()-starts[q]+12)%12));
+let selecting=false,selected=new Set(),editing=[],selectedStatus='none',lastFocus=null;
+function entry(k){return data.days[k]||{status:'none',mode:'actual',count:'auto'}}
+function isWeekend(d){return d.getDay()===0||d.getDay()===6}
+function rangeFor(k){return data.ranges.findLast(r=>r.start<=k&&k<=r.end)}
+function counts(d,e=entry(key(d))){if(rangeFor(key(d))||excluded(e.status)||e.count==='no')return false;if(e.count==='yes')return true;return !isWeekend(d)||!!data.weekends[qKey()]}
+function allDays(s,t){let a=[];for(let d=date(s.getFullYear(),s.getMonth(),s.getDate());d<=t;d=date(d.getFullYear(),d.getMonth(),d.getDate()+1))a.push(d);return a}
+function stats(s=start(),t=end()){
+ let a={eligible:0,actual:0,planned:0,pastPlan:0,home:0,excluded:0,missing:0,future:0,futureAvailable:0,openToday:0};
+ for(const d of allDays(s,t)){let k=key(d),e=entry(k),isFuture=k>today();if(!counts(d,e)){a.excluded++;continue}a.eligible++;if(isFuture)a.future++;
+ if(e.status==='onsite'){if(e.mode==='planned'||isFuture){if(isFuture)a.planned++;else a.pastPlan++;}else a.actual++;}
+ if(e.status==='home'&&e.mode==='actual'&&!isFuture)a.home++;
+ if(!isFuture&&(e.status==='none'||e.mode==='planned'))a.missing++;
+ if(isFuture&&e.status!=='onsite')a.futureAvailable++;
+ if(k===today()&&!(e.status==='onsite'&&e.mode==='actual'))a.openToday=1;
+ }
+ a.goal=a.eligible?Math.floor(a.eligible/2)+1:0;a.remaining=Math.max(a.goal-a.actual,0);a.gap=Math.max(a.remaining-a.planned,0);return a;
+}
+function quarterLabel(){const a=start(),b=end();return months[a.getMonth()]+' '+a.getFullYear()+' – '+months[b.getMonth()]+' '+b.getFullYear()}
+function fmt(n){return Number(n).toLocaleString('es-CR')}
+function render(){
+ $('quarter').value=q;let min=Math.min(y-10,new Date().getFullYear()-10),max=Math.max(y+10,new Date().getFullYear()+10);$('year').innerHTML=Array.from({length:max-min+1},(_,i)=>'<option value="'+(min+i)+'">'+(min+i)+'</option>').join('');$('year').value=y;
+ $('heading').textContent='Mi quarter';$('period').textContent=quarterLabel();$('weekends').checked=!!data.weekends[qKey()];
+ const a=stats();$('remaining').textContent=a.remaining;$('actual').innerHTML=a.actual+' <small>/ '+a.goal+'</small>';$('planned').textContent=a.planned;$('eligible').textContent=a.eligible;
+ $('progressLabel').textContent=a.eligible===0?'Sin días laborables':a.actual+' real'+(a.planned?' + '+a.planned+' planeados':'')+' de '+a.goal+' requeridos';
+ $('actualLabel').textContent=(a.eligible?((a.actual/a.eligible)*100).toFixed(1):'0.0')+'% del quarter';$('plannedLabel').textContent=a.pastPlan?a.pastPlan+' plan(es) vencidos sin confirmar':'Visitas futuras por confirmar';$('eligibleLabel').textContent=a.excluded+' días excluidos del período';
+ const pct=a.goal?Math.min(100,a.actual/a.goal*100):0,pp=a.goal?Math.min(100-pct,a.planned/a.goal*100):0;$('actualBar').style.width=pct+'%';$('planBar').style.width=pp+'%';$('progress').setAttribute('aria-valuenow',Math.round(pct));$('progress').setAttribute('aria-valuemin',0);$('progress').setAttribute('aria-valuemax',100);
+ for(const [id,num] of Object.entries({goal:a.goal,homeCount:a.home,excludedCount:a.excluded,missingCount:a.missing,futureCount:a.future,gap:a.gap}))$(id).textContent=fmt(num);
+ let msg,cls='';if(a.eligible===0)msg='No hay días que cuenten en este período.';else if(!a.remaining){msg='¡Meta cumplida! Ya superaste el 50%.',cls='ok'}else if(a.gap===0){msg='Tu plan cubre la meta. Confirma las visitas cuando ocurran.',cls='ok'}else if(a.remaining>a.future+a.openToday){msg='Las fechas restantes no bastan para la meta. Revisa registros pendientes y exclusiones.',cls='warn'}else msg='Tras tu plan, todavía necesitas '+a.gap+' día'+(a.gap===1?'':'s')+' on site.';
+ $('forecast').textContent=msg;$('forecast').className='notice '+cls;
+ $('tabs').replaceChildren();for(let i=0;i<3;i++){let d=date(y,starts[q]+i);let b=document.createElement('button');b.textContent=months[d.getMonth()]+' '+d.getFullYear();b.className=i===monthIndex?'active':'';b.setAttribute('aria-pressed',i===monthIndex);b.onclick=()=>{monthIndex=i;renderCalendar()};$('tabs').append(b)}
+ renderCalendar();renderRanges();
+}
+function renderCalendar(){
+ [...$('tabs').children].forEach((b,i)=>{b.classList.toggle('active',i===monthIndex);b.setAttribute('aria-pressed',i===monthIndex)});
+ const first=date(y,starts[q]+monthIndex),last=date(y,starts[q]+monthIndex+1,0);$('monthName').textContent=months[first.getMonth()]+' '+first.getFullYear();
+ const el=$('days');el.replaceChildren();let offset=(first.getDay()+6)%7;
+ for(let i=0;i<offset;i++){let gap=document.createElement('div');gap.className='day empty';el.append(gap)}
+ for(const d of allDays(first,last)){let k=key(d),e=entry(k),range=rangeFor(k),displayStatus=range?.status||e.status,s=statuses[displayStatus],count=counts(d,e),future=k>today(),planned=displayStatus!=='none'&&!excluded(displayStatus)&&(e.mode==='planned'||future);let b=document.createElement('button');b.type='button';b.className=['day',displayStatus==='none'&&isWeekend(d)&&!count?'weekend':'',s.cls,!count&&!excluded(displayStatus)?'nocount':'',planned?'planned':'',k===today()?'today':'',selected.has(k)?'selected':''].join(' ');
+ let desc=displayStatus==='none'?(count?'':'No cuenta'):s.label;b.setAttribute('aria-label',k+', '+(desc||'Sin registro')+(planned?', planeado':'')+(count?', cuenta':', excluido')+(range?', rango excluido':''));b.title=b.getAttribute('aria-label');b.innerHTML='<span class="day-top"><span class="'+(k===today()?'today-num':'')+'">'+d.getDate()+'</span>'+(planned?'<span class="plan-dot">◷</span>':selected.has(k)?'<span>✓</span>':'')+'</span>'+ (displayStatus!=='none'?'<span class="status"><span class="status-icon">'+s.icon+'</span><span class="status-text">'+s.label+'</span></span>':!count?'<span class="status"><span class="status-icon">–</span></span>':'<span class="day-note">Sin registro</span>')+(range?'<span class="day-note">Rango excluido</span>':displayStatus!=='none'&&!count&&!excluded(displayStatus)?'<span class="day-note">No cuenta</span>':planned?'<span class="day-note">Plan</span>':'');
+ b.onclick=()=>{if(selecting){selected.has(k)?selected.delete(k):selected.add(k);renderCalendar()}else openEditor([k],b)};el.append(b);}
+ let a=stats(first,last);$('monthly').textContent=a.actual+' on site real · '+a.planned+' planeados · '+a.eligible+' días que cuentan';
+ $('selection').classList.toggle('show',selecting);$('multi').classList.toggle('active',selecting);$('selectionCount').textContent=selected.size?selected.size+' fecha'+(selected.size===1?' seleccionada':'s seleccionadas'):'Selecciona fechas en el calendario';$('applyMulti').disabled=!selected.size;
+}
+function radio(name,value){document.querySelector('input[name="'+name+'"][value="'+value+'"]').checked=true}
+function val(name){return document.querySelector('input[name="'+name+'"]:checked')?.value}
+function openEditor(keys,focus){editing=keys;lastFocus=focus||document.activeElement;let e=keys.length===1?entry(keys[0]):{status:'none',mode:keys.some(k=>k>today())?'planned':'actual',count:'auto'};selectedStatus=e.status;const future=keys.every(k=>k>today());$('dialogTitle').textContent=keys.length===1?new Intl.DateTimeFormat('es-CR',{weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(parse(keys[0])):keys.length+' fechas seleccionadas';$('dialogSub').textContent=keys.length===1?(future?'Fecha futura · se registra como plan':'Marca el estado real o planificado'):'Se aplicará el mismo estado a todas las fechas.';radio('record',future||e.status==='none'&&keys.some(k=>k>today())?'planned':e.mode);radio('count',e.count);document.querySelector('input[name="record"][value="actual"]').disabled=future;$('options').replaceChildren();for(const [id,s] of Object.entries(statuses)){const b=document.createElement('button');b.className='option';b.innerHTML='<span>'+s.icon+'</span><span>'+s.label+'</span>';b.onclick=()=>{selectedStatus=id;updateEditor()};b.dataset.status=id;$('options').append(b)}updateEditor();const range=keys.length===1?rangeFor(keys[0]):null;$('dayRangeHelp').classList.toggle('hidden',!range);if(range){$('dayRangeText').textContent='Este día está excluido por un rango ('+statuses[range.status].label+'). Puedes editar el registro individual; no contará hasta retirar el rango.';$('editDayRange').onclick=()=>{closeEditor();openRange(range.id)}}$('modal').classList.add('show');$('close').focus()}
+function updateEditor(){for(const b of $('options').children){b.classList.toggle('selected',b.dataset.status===selectedStatus);b.setAttribute('aria-pressed',b.dataset.status===selectedStatus)}$('recordMode').classList.toggle('hidden',selectedStatus==='none'||excluded(selectedStatus));$('countMode').classList.toggle('hidden',!!excluded(selectedStatus));$('modalNote').textContent=excluded(selectedStatus)?'Este estado excluye el día de la meta, sea pasado o futuro.':selectedStatus==='none'?'Puedes marcar un día laborable o excluirlo aunque no registres asistencia.':'Solo On site real en una fecha de hoy o anterior suma al cumplimiento.'}
+let editingRange=null,rangeFocus=null;
+function shortDate(k){return new Intl.DateTimeFormat('es-CR',{day:'numeric',month:'short',year:'numeric'}).format(parse(k))}
+function renderRanges(){const list=$('rangeList');list.replaceChildren();const a=key(start()),b=key(end());const ranges=data.ranges.filter(r=>r.start<=b&&r.end>=a).sort((x,y)=>x.start.localeCompare(y.start));for(const r of ranges){const item=document.createElement('div');item.className='range-item';const name=document.createElement('strong');name.textContent=statuses[r.status].icon+' '+statuses[r.status].label;const period=document.createElement('span');period.className='range-period';period.textContent=shortDate(r.start)+' – '+shortDate(r.end);const actions=document.createElement('div');actions.className='range-controls';const edit=document.createElement('button');edit.textContent='Editar';edit.onclick=()=>openRange(r.id);const remove=document.createElement('button');remove.textContent='Quitar';remove.onclick=()=>deleteRange(r.id);actions.append(edit,remove);item.append(name,period,actions);list.append(item)}}
+function openRange(id=null){rangeFocus=document.activeElement;editingRange=id;const r=data.ranges.find(x=>x.id===id);const fallback=key(date(y,starts[q]+monthIndex,1));const defaultDate=today()>=fallback&&today()<=key(date(y,starts[q]+monthIndex+1,0))?today():fallback;$('rangeTitle').textContent=r?'Editar rango de exclusión':'Excluir rango de fechas';$('rangeStart').value=r?.start||defaultDate;$('rangeEnd').value=r?.end||defaultDate;$('rangeReason').value=r?.status||'nonwork';$('rangeDelete').classList.toggle('hidden',!r);$('rangeError').textContent='';rangePreview();$('rangeModal').classList.add('show');$('rangeStart').focus()}
+function rangePreview(){const a=$('rangeStart').value,b=$('rangeEnd').value;if(!validDate(a)||!validDate(b)||a>b){$('rangePreview').textContent='Selecciona un rango válido.';return}const utc=k=>{const [yy,mm,dd]=k.split('-').map(Number);return Date.UTC(yy,mm-1,dd)};const days=Math.round((utc(b)-utc(a))/86400000)+1;$('rangePreview').textContent=days+' día'+(days===1?' calendario':'s calendario')+'. Los registros individuales se conservan y vuelven a contar si quitas la exclusión.'}
+function closeRange(){$('rangeModal').classList.remove('show');rangeFocus?.focus()}
+function deleteRange(id){if(!confirm('¿Quitar este rango de exclusión? Los días volverán a seguir sus registros y reglas originales.'))return;data.ranges=data.ranges.filter(r=>r.id!==id);persist();closeRange();render();}
+$('rangeAdd').onclick=$('rangeQuick').onclick=()=>openRange();$('rangeClose').onclick=$('rangeCancel').onclick=closeRange;$('rangeModal').onclick=e=>{if(e.target===$('rangeModal'))closeRange()};$('rangeStart').oninput=$('rangeEnd').oninput=()=>{$('rangeError').textContent='';rangePreview()};$('rangeDelete').onclick=()=>deleteRange(editingRange);
+$('rangeForm').onsubmit=e=>{e.preventDefault();const a=$('rangeStart').value,b=$('rangeEnd').value,status=$('rangeReason').value;if(!validDate(a)||!validDate(b)||a>b||!excluded(status)){$('rangeError').textContent='La fecha final debe ser igual o posterior a la inicial.';return}const id=editingRange||((globalThis.crypto?.randomUUID?.())||Date.now()+'-'+Math.random());const next={id,start:a,end:b,status};const index=data.ranges.findIndex(r=>r.id===id);if(index>=0)data.ranges[index]=next;else data.ranges.push(next);persist();closeRange();render();};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('rangeModal').classList.contains('show'))closeRange()});
+function closeEditor(){$('modal').classList.remove('show');lastFocus?.focus()}
+function completeEdit(){closeEditor();selecting=false;selected.clear();render()}
+$('save').onclick=()=>{for(let k of editing){let mode=k>today()?'planned':val('record')||'actual',count=excluded(selectedStatus)?'no':val('count')||'auto';if(selectedStatus==='none'&&count==='auto')delete data.days[k];else data.days[k]={status:selectedStatus,mode,count}}persist();completeEdit();};
+$('clear').onclick=()=>{for(const k of editing)delete data.days[k];persist();completeEdit();};
+$('close').onclick=$('cancel').onclick=closeEditor;$('modal').onclick=e=>{if(e.target===$('modal'))closeEditor()};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('modal').classList.contains('show'))closeEditor()});
+function changeQuarter(newQ,newY,newMonth=0){q=newQ;y=newY;monthIndex=newMonth;selected.clear();selecting=false;render()}
+$('quarter').onchange=e=>changeQuarter(Number(e.target.value),y);$('year').onchange=e=>changeQuarter(q,Number(e.target.value));$('prev').onclick=()=>{let d=date(y,starts[q]-3);let p=quarterFor(d);changeQuarter(p.q,p.y)};$('next').onclick=()=>{let d=date(y,starts[q]+3);let p=quarterFor(d);changeQuarter(p.q,p.y)};
+$('current').onclick=()=>{const d=new Date(),p=quarterFor(d);changeQuarter(p.q,p.y,(d.getMonth()-starts[p.q]+12)%12)};
+$('weekends').onchange=e=>{data.weekends[qKey()]=e.target.checked;persist();render()};
+$('multi').onclick=()=>{selecting=!selecting;selected.clear();renderCalendar()};$('cancelMulti').onclick=()=>{selecting=false;selected.clear();renderCalendar()};$('applyMulti').onclick=()=>openEditor([...selected].sort(),$('applyMulti'));
+let toastTimer;function toast(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3000)}
+$('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='office-balance-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('Copia exportada')};
+$('import').onclick=()=>$('file').click();$('file').onchange=async e=>{let f=e.target.files[0];if(!f)return;try{const sessionBefore=session,versionBefore=revision;let incoming=normalize(JSON.parse(await f.text()));if(sessionBefore!==session||versionBefore!==revision)return toast('La sesión o los datos cambiaron. Reintenta la importación.');if(confirm('¿Reemplazar todos los registros, rangos y reglas de tu cuenta en Firebase con esta copia?')){data=incoming;persist();render();}}catch(err){toast('Archivo inválido. Selecciona una copia de Office Balance.')}e.target.value=''};
+render();
